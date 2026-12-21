@@ -144,6 +144,29 @@ export NSYNTH_ROOT=/path/to/nsynth-train
 python train.py online=nsynth run.name=offline_nsynth
 ```
 
+For online-only training on indexed Slakh MIDI, the following two recipes
+render one 2.048-second segment per crop with Compact Base, batch size 16,
+a 64 GiB NSynth bank and a 200k-step schedule. Both use the configured
+stem augmentations. Set `DATA_ROOT` and `NSYNTH_ROOT` as above.
+
+```bash
+python train.py experiment=nsynth_slakh_2s_source
+python train.py experiment=nsynth_slakh_2s_randomscore
+```
+
+Source passes renderable non-drum notes directly to the renderer.
+RandomScore draws the corruption probability uniformly from [0, 1], uses
+strength 1, retains programs and resolves overlapping family/pitch labels.
+It uses `artifacts/slakh_train_2.048s_marginals.json` by default.
+
+These recipes enable `online.preserve_boundaries` so notes already sounding
+at the start of a clip become ties. They also enable
+`online.nsynth.reuse_recordings` so repeated notes can reuse the same
+recording within a crop. Selection still prefers the nearest pitch and
+then the closest velocity, with random selection among equal matches.
+The original `online=nsynth` recipe keeps its 8.192-second crop and
+per-crop recording exclusions.
+
 The mixed recipe uses offline datasets, NSynth, and Pianoteq. It supports the
 **free Pianoteq 9.1.2 version** used in the related paper; a paid license is not
 required by the renderer. Download Pianoteq from

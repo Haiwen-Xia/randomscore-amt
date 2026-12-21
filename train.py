@@ -15,6 +15,7 @@ import torch.distributed as dist
 from omegaconf import DictConfig, OmegaConf
 from torch.nn.parallel import DistributedDataParallel
 
+from data.build import build_producers
 from data.datasets import OfflineDataset
 from data.cache import ClipCache, allocate_counts
 from data.augment import augment_batch
@@ -167,20 +168,8 @@ def train(config):
         config["cache"]["segments_per_source"],
         seed,
     )
-    producers = {"offline": dataset}
-    online, banks, producer_options = None, [], {}
-    if config.get("online") is not None:
-        from data.build import build_online
-        from data.sources import MidiSource
-
-        sources = {
-            "training": MidiSource(
-                dataset.entries, dataset.probabilities, config["audio"]["sample_rate"]
-            )
-        }
-        online, banks = build_online(config, sources, seed + 500003)
-        producers["online"] = online
-        producer_options["online"] = {"producer_workers": config["online"]["producer_workers"]}
+    producers, banks, producer_options = build_producers(config, dataset, seed)
+    online = producers.get("online")
     weights = config["cache"]["partition_weights"] or {name: 1 for name in producers}
     allocate_counts(t["batch_size"], weights)
     cache, wandb_run = None, None

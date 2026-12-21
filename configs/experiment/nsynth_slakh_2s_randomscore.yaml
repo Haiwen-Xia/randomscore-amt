@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+  - nsynth_slakh_2s_source
+  - override /sampler@online.sampler: corruption
+
+run:
+  name: nsynth_slakh_2s_randomscore
+online:
+  sampler:
+    statistics: ${oc.env:CORRUPTION_STATISTICS,artifacts/slakh_train_2.048s_marginals.json}

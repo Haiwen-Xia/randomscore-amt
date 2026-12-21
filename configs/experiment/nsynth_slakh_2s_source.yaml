@@ -1,0 +1,26 @@
+# @package _global_
+defaults:
+  - override /model: compact_base
+  - override /data: slakh
+  - override /online: nsynth
+  - override /sampler@online.sampler: direct
+
+run:
+  name: nsynth_slakh_2s_source
+online:
+  only: true
+  preserve_boundaries: true
+  render_seconds: 2.048
+  producer_workers: 32
+  nsynth:
+    reuse_recordings: true
+    bank:
+      notes_per_bucket: 0
+      size_gib: 64
+      init_workers: 24
+cache:
+  refresh_clips: 16
+  segments_per_source: 1
+training:
+  batch_size: 16
+  max_steps: 200000

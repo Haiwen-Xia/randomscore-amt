@@ -1,13 +1,13 @@
 """One rank-local audio cache with explicit producer partitions for cross-augmentation."""
 
 from collections import deque
+import gc
 import logging
 import signal
-import gc
-import time
-import os
+
 import numpy as np
 from torch.utils.data import DataLoader
+
 from .datasets import identity
 
 
@@ -105,34 +105,27 @@ class ClipCache:
         self.iterators[name] = iter(self.loaders[name])
 
     def _stop_producer(self, name):
-        iterator = self.iterators.get(name)
-        workers = list(getattr(iterator, "_workers", ()) or ())
-        for worker in workers:
-            if worker.is_alive():
-                try:
-                    # Give the worker's signal handler a moment to terminate
-                    # its renderer process group before using a hard kill.
-                    os.kill(worker.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-        for worker in workers:
-            worker.join(timeout=2)
-            if worker.is_alive():
-                try:
-                    os.kill(worker.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                worker.join(timeout=1)
+        iterator = self.iterators.pop(name, None)
+        self.loaders.pop(name, None)
         shutdown = getattr(iterator, "_shutdown_workers", None)
-        if shutdown is not None:
-            try:
-                shutdown()
-            except Exception:
-                logging.exception("error while finalizing timed-out producer %s", name)
-        self.iterators[name] = None
-        self.loaders[name] = None
+        if shutdown is None:
+            return
+
+        # Let PyTorch close the queues and unregister worker PIDs first.
+        # Sending signals earlier makes its SIGCHLD handler report a crash.
+        workers = list(iterator._workers)
+        try:
+            shutdown()
+        finally:
+            # DataLoader sends SIGTERM to stragglers. Allow renderer cleanup
+            # to finish before forcibly reaping a worker that remains stuck.
+            for worker in workers:
+                worker.join(timeout=2)
+                if worker.is_alive():
+                    worker.kill()
+                    worker.join(timeout=1)
+        del iterator
         gc.collect()
-        time.sleep(0.05)
 
     def fill(self, name, count):
         timeouts = 0
@@ -220,5 +213,5 @@ class ClipCache:
         ]
 
     def close(self):
-        for name in self.iterators:
+        for name in list(self.iterators):
             self._stop_producer(name)

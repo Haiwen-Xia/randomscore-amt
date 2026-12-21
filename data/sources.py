@@ -9,6 +9,8 @@ from symusic import Score
 
 from tokenization.note_event_dataclasses import Note
 
+from .taxonomy import program_to_family
+
 
 NOTE_DTYPE = np.dtype(
     [
@@ -23,13 +25,21 @@ NOTE_DTYPE = np.dtype(
 
 
 class MidiSource:
-    def __init__(self, entries, dataset_probabilities, sample_rate=16000):
+    def __init__(
+        self,
+        entries,
+        dataset_probabilities,
+        sample_rate=16000,
+        *,
+        preserve_boundaries=False,
+    ):
         """Preload each MIDI once; keep duplicate index rows and their weights.
 
         Symbols live in one read-only shared tensor so spawn workers do not
         deserialize a separate corpus each. There is no eviction or refresh.
         """
         self.sample_rate = sample_rate
+        self.preserve_boundaries = preserve_boundaries
         self.records, probabilities, packed = [], [], []
         loaded, cursor = {}, 0
         for (dataset, rows), probability in zip(entries.items(), dataset_probabilities):
@@ -87,22 +97,46 @@ class MidiSource:
         selected = symbols[
             (symbols["offset"] > start) & (symbols["onset"] < start + duration)
         ]
-        # Preserve the original combined-MIDI source's bounded crop semantics.
-        notes = [
-            Note(
-                bool(n["is_drum"]),
-                int(n["program"]),
-                max(0.0, float(n["onset"]) - start),
-                min(duration, float(n["offset"]) - start),
-                int(n["pitch"]),
-                int(n["velocity"]),
+        # A negative relative onset becomes a TIE in events_for_clip. Only
+        # legacy recipes clip both endpoints to the sampled window.
+        notes = []
+        for note in selected:
+            onset = float(note["onset"]) - start
+            offset = float(note["offset"]) - start
+            if not self.preserve_boundaries:
+                onset, offset = max(0.0, onset), min(duration, offset)
+            notes.append(
+                Note(
+                    is_drum=bool(note["is_drum"]),
+                    program=int(note["program"]),
+                    onset=onset,
+                    offset=offset,
+                    pitch=int(note["pitch"]),
+                    velocity=int(note["velocity"]),
+                )
             )
-            for n in selected
-        ]
         return {
             "notes": notes,
             "duration": duration,
             "source_id": path,
             "source_dataset": dataset,
             "start": start,
+        }
+
+
+class DirectSampler:
+    """Pass through the renderable notes in an original MIDI crop."""
+
+    def __init__(self, source, duration):
+        self.source, self.duration = source, duration
+
+    def sample(self, rng):
+        score = self.source.sample(rng, self.duration)
+        return {
+            **score,
+            "notes": [
+                note
+                for note in score["notes"]
+                if not note.is_drum and program_to_family(note.program) is not None
+            ],
         }

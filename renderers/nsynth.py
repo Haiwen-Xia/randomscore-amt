@@ -1,17 +1,29 @@
 """Render notes from NSynth recordings; return the labels of what actually sounded."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from data.taxonomy import FAMILY_PROGRAMS, program_to_family
+from tokenization.note_event_dataclasses import Note
 from .prune_audio import DEFAULTS, prune_audio_batch
 from .process import UnrenderableSample
+
+
+@dataclass
+class _RenderJob:
+    note: Note
+    family: str
+    source: dict
+    audio: np.ndarray
+    pre_roll: float
+    length: float
 
 
 class NSynthRenderer:
     def __init__(self, bank, config):
         self.bank, self.config = bank, config
+        self.reuse_recordings = config.get("reuse_recordings", False)
         self.prune = {**DEFAULTS, **config.get("prune", {})}
         if any(
             not 0 < config[name] <= 1
@@ -21,11 +33,11 @@ class NSynthRenderer:
         if config["boundary_context_seconds"] < 0 or config["max_source_attempts"] <= 0:
             raise ValueError("invalid NSynth boundary context or retry limit")
 
-    def render(self, score, rng):
-        sr, duration = self.bank.sample_rate, score["duration"]
-        frames = round(duration * sr)
-        used, jobs = set(), []
-        for note in score["notes"]:
+    def _prepare_jobs(self, notes, duration, rng, used):
+        """Draw recordings in score order before batched waveform pruning."""
+        jobs = []
+        context = self.config["boundary_context_seconds"]
+        for note in notes:
             family = program_to_family(note.program)
             if (
                 note.is_drum
@@ -34,10 +46,8 @@ class NSynthRenderer:
                 or note.onset >= duration
             ):
                 continue
-            pre = min(max(-note.onset, 0), self.config["boundary_context_seconds"])
-            post = min(
-                max(note.offset - duration, 0), self.config["boundary_context_seconds"]
-            )
+            pre = min(max(-note.onset, 0), context)
+            post = min(max(note.offset - duration, 0), context)
             length = pre + min(note.offset, duration) - max(note.onset, 0) + post
             try:
                 source, audio = self.bank.draw(
@@ -45,58 +55,63 @@ class NSynthRenderer:
                 )
             except LookupError:
                 continue
-            used.add(source["key"])
-            jobs.append((note, family, source, audio, pre, length))
+            if not self.reuse_recordings:
+                used.add(source["key"])
+            jobs.append(_RenderJob(note, family, source, audio, pre, length))
         if not jobs:
             raise UnrenderableSample("score has no available NSynth notes")
-        pruned = prune_audio_batch(
-            [j[3] for j in jobs],
-            [j[5] for j in jobs],
-            sr,
+        return jobs
+
+    def _prune(self, recordings, lengths):
+        return prune_audio_batch(
+            recordings,
+            lengths,
+            self.bank.sample_rate,
             self.prune,
             normalize_target_peak=self.config["note_target_peak"],
         )
-        stems, labels, trace = {}, [], []
-        component_programs, program_labels = {}, {}
-        for (note, family, source, audio, pre, length), waveform in zip(jobs, pruned):
-            first = round(pre * sr)
-            start = max(0, round(note.onset * sr))
-            count = min(
-                frames - start,
-                round(
-                    (
-                        min(note.offset + self.prune["release_extra_sec"], duration)
-                        - max(note.onset, 0)
-                    )
-                    * sr
-                ),
-            )
-            rejected = set(used)
-            audible = waveform[first : first + count]
-            for attempt in range(self.config["max_source_attempts"]):
-                if np.max(np.abs(audible), initial=0) > 1e-9:
-                    break
-                if attempt + 1 == self.config["max_source_attempts"]:
-                    break
-                rejected.add(source["key"])
+
+    def _audible_slice(self, job, waveform, window, rng, used):
+        """Retry silent recordings within this note, even when reuse is enabled."""
+        source = job.source
+        rejected = set(used)
+        for attempt in range(self.config["max_source_attempts"]):
+            if attempt:
                 try:
                     source, audio = self.bank.draw(
-                        family, note.pitch, note.velocity, rng, rejected
+                        job.family, job.note.pitch, job.note.velocity, rng, rejected
                     )
                 except LookupError:
                     break
-                used.add(source["key"])
-                waveform = prune_audio_batch(
-                    [audio],
-                    [length],
-                    sr,
-                    self.prune,
-                    normalize_target_peak=self.config["note_target_peak"],
-                )[0]
-                audible = waveform[first : first + count]
-            if not np.max(np.abs(audible), initial=0) > 1e-9:
+                if not self.reuse_recordings:
+                    used.add(source["key"])
+                waveform = self._prune([audio], [job.length])[0]
+            audible = waveform[window]
+            if np.max(np.abs(audible), initial=0) > 1e-9:
+                return source, audible
+            rejected.add(source["key"])
+        return None
+
+    def render(self, score, rng):
+        sr, duration = self.bank.sample_rate, score["duration"]
+        frames = round(duration * sr)
+        used = set()
+        jobs = self._prepare_jobs(score["notes"], duration, rng, used)
+        pruned = self._prune([job.audio for job in jobs], [job.length for job in jobs])
+        stems, labels, trace = {}, [], []
+        component_programs, program_labels = {}, {}
+        for job, waveform in zip(jobs, pruned):
+            note, family = job.note, job.family
+            first = round(job.pre_roll * sr)
+            start = max(0, round(note.onset * sr))
+            end = min(note.offset + self.prune["release_extra_sec"], duration)
+            count = min(frames - start, round((end - max(note.onset, 0)) * sr))
+            window = slice(first, first + count)
+            result = self._audible_slice(job, waveform, window, rng, used)
+            if result is None:
                 trace.append({"status": "skipped_silent", "pitch": note.pitch})
                 continue
+            source, audible = result
             # Keep the sampled fine program as the canonical teacher-forcing
             # token. Only Synth Pad is remapped to NSynth's Synth Lead channel.
             program = 80 if 88 <= note.program <= 95 else note.program

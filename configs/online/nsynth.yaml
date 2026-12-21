@@ -4,6 +4,8 @@ defaults:
   - _self_
 
 # All routes share preloaded MIDI from data.train, with its sampling weights.
+only: false
+preserve_boundaries: false
 render_seconds: 8.192
 segment_seconds: 2.048
 # Online producer DataLoader workers per rank. This does not affect cache.sample.

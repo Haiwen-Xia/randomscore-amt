@@ -11,6 +11,7 @@ import soundfile as sf
 from omegaconf import DictConfig, OmegaConf
 
 from data.augment import augment_batch
+from data.build import build_producers
 from data.cache import ClipCache, allocate_counts
 from data.datasets import OfflineDataset
 
@@ -177,21 +178,7 @@ def build_samples(config):
         config["cache"]["segments_per_source"],
         seed,
     )
-    producers, producer_options, banks = {"offline": dataset}, {}, []
-    if config.get("online") is not None:
-        from data.build import build_online
-        from data.sources import MidiSource
-
-        sources = {
-            "training": MidiSource(
-                dataset.entries, dataset.probabilities, sample_rate
-            )
-        }
-        online, banks = build_online(config, sources, seed + 500003)
-        producers["online"] = online
-        producer_options["online"] = {
-            "producer_workers": config["online"]["producer_workers"]
-        }
+    producers, _, producer_options = build_producers(config, dataset, seed)
     count = config["inspection"]["count"]
     if count <= 0:
         raise ValueError("inspection.count must be positive")
@@ -220,7 +207,9 @@ def main(cfg: DictConfig):
         {
             "run_name": config["run"]["name"],
             "seed": config["run"]["seed"],
-            "offline_datasets": [spec["name"] for spec in config["data"]["train"]],
+            "offline_datasets": [] if (config.get("online") or {}).get("only") else [
+                spec["name"] for spec in config["data"]["train"]
+            ],
             "online_routes": list((config.get("online") or {}).get("routes", {})),
         },
     )

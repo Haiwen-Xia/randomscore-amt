@@ -2,9 +2,29 @@
 
 from .corruption import CorruptionSampler
 from .rendered import AudioMidiSampleBuilder, SeededRenderedDataset
+from .sources import DirectSampler, MidiSource
 from renderers.modartt import ModarttRenderer
 from renderers.nsynth import NSynthRenderer
 from renderers.nsynth_bank import NSynthBank
+
+
+def build_producers(config, dataset, seed):
+    """Use the same cache partitions and MIDI crop policy for training and inspection."""
+    online = config.get("online")
+    if online is None:
+        return {"offline": dataset}, [], {}
+
+    source = MidiSource(
+        dataset.entries,
+        dataset.probabilities,
+        config["audio"]["sample_rate"],
+        preserve_boundaries=online.get("preserve_boundaries", False),
+    )
+    rendered, banks = build_online(config, {"training": source}, seed + 500003)
+    producers = {} if online.get("only", False) else {"offline": dataset}
+    producers["online"] = rendered
+    options = {"online": {"producer_workers": online["producer_workers"]}}
+    return producers, banks, options
 
 
 def build_online(config, sources, seed):
@@ -22,6 +42,8 @@ def build_online(config, sources, seed):
                 sampler_config,
                 online["render_seconds"],
             )
+        elif sampler_config["type"] == "direct":
+            sampler = DirectSampler(source, online["render_seconds"])
         else:
             raise ValueError(f"unknown sampler: {sampler_config['type']}")
         renderer_config = spec["renderer"]

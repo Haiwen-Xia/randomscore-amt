@@ -64,7 +64,8 @@ class NSynthBank:
             for family, _ in self.buckets
         }
         self.rng = np.random.default_rng(seed)
-        self.lock = mp.get_context("spawn").Lock()
+        context = mp.get_context("spawn")
+        self.family_locks = {family: context.Lock() for family in self.pitches}
         self.owner_pid = os.getpid()
         self.audio = None
         self.rows, self.orders, self.cursors = {}, {}, {}
@@ -134,49 +135,56 @@ class NSynthBank:
         output[: min(len(waveform), self.frames)] = waveform[: self.frames]
         return output
 
+    def _resident_ids(self, key):
+        # Each pitch bucket occupies a contiguous range in shared memory.
+        rows = self.rows[key]
+        return self.ids.numpy()[rows[0] : rows[-1] + 1]
+
+    def _closest_velocity(self, key, velocity, rng, exclude):
+        ids = self.buckets[key]
+        if self.audio is not None:
+            ids = self._resident_ids(key).tolist()
+        best_distance = float("inf")
+        matches = []
+        for index, source_id in enumerate(ids):
+            source = self.sources[source_id]
+            if source["key"] in exclude:
+                continue
+            delta = abs(source["velocity"] - velocity)
+            if delta < best_distance:
+                best_distance = delta
+                matches.clear()
+            if delta == best_distance:
+                matches.append((index, source_id))
+        if matches:
+            return matches[int(rng.integers(len(matches)))]
+        return None
+
+    def _select(self, family, pitch, velocity, rng, exclude):
+        pitches = self.pitches[family]
+        for distance in sorted({abs(p - pitch) for p in pitches}):
+            candidates = [p for p in pitches if abs(p - pitch) == distance]
+            for actual_pitch in rng.permutation(candidates):
+                key = family, int(actual_pitch)
+                match = self._closest_velocity(key, velocity, rng, exclude)
+                if match is not None:
+                    index, source_id = match
+                    return key, index, source_id
+        raise LookupError(f"no unused NSynth source for {family}/{pitch}")
+
     def draw(self, family, pitch, velocity, rng, exclude):
-        # Shuffle equal-distance pitch candidates, then prefer the nearest velocity.
-        pitches = self.pitches.get(family, ())
-        distances = sorted({abs(p - pitch) for p in pitches})
-        with self.lock:
-            for distance in distances:
-                candidates = [p for p in pitches if abs(p - pitch) == distance]
-                for actual_pitch in rng.permutation(candidates):
-                    key = family, int(actual_pitch)
-                    ids = (
-                        self.buckets[key]
-                        if self.audio is None
-                        else [int(self.ids[row]) for row in self.rows[key]]
-                    )
-                    ids = [i for i in ids if self.sources[i]["key"] not in exclude]
-                    if not ids:
-                        continue
-                    delta = min(
-                        abs(self.sources[i]["velocity"] - velocity) for i in ids
-                    )
-                    ids = [
-                        i
-                        for i in ids
-                        if abs(self.sources[i]["velocity"] - velocity) == delta
-                    ]
-                    selected = ids[int(rng.integers(len(ids)))]
-                    if self.audio is not None:
-                        row = next(
-                            r for r in self.rows[key] if int(self.ids[r]) == selected
-                        )
-                        waveform = self.audio[row].numpy().copy()
-                        self.drawn[row] = True
-                    else:
-                        waveform = None
-                    break
-                else:
-                    continue
-                break
-            else:
-                raise LookupError(f"no unused NSynth source for {family}/{pitch}")
-        return self.sources[selected], self.read(
-            selected
-        ) if waveform is None else waveform
+        """Choose the nearest pitch, then velocity, breaking ties at random."""
+        if family not in self.pitches:
+            raise LookupError(f"no NSynth source for {family}/{pitch}")
+        # Selection and copying must see the same recording during refresh.
+        with self.family_locks[family]:
+            key, index, source_id = self._select(family, pitch, velocity, rng, exclude)
+            if self.audio is not None:
+                row = self.rows[key][index]
+                waveform = self.audio[row].numpy().copy()
+                self.drawn[row] = True
+                return self.sources[source_id], waveform
+        return self.sources[source_id], self.read(source_id)
 
     def refresh(self, count):
         """Only the owner replaces drawn slots; waveform and identity swap together."""
@@ -191,12 +199,14 @@ class NSynthBank:
             key = keys[self.refresh_cursor % len(keys)]
             self.refresh_cursor += 1
             examined += 1
-            with self.lock:
+            family, _ = key
+            with self.family_locks[family]:
                 rows = self.rows[key]
-                row = next((r for r in rows if bool(self.drawn[r])), None)
-                resident = {int(self.ids[r]) for r in rows}
-                if row is None or len(resident) == len(self.buckets[key]):
+                drawn = np.flatnonzero(self.drawn.numpy()[rows[0] : rows[-1] + 1])
+                if not len(drawn) or len(rows) == len(self.buckets[key]):
                     continue
+                row = rows[0] + int(drawn[0])
+                resident = set(self._resident_ids(key).tolist())
                 while True:
                     cursor = self.cursors[key]
                     if cursor == len(self.orders[key]):
@@ -209,7 +219,7 @@ class NSynthBank:
                     if selected not in resident:
                         break
             waveform = self.read(selected)
-            with self.lock:
+            with self.family_locks[family]:
                 self.audio[row].copy_(torch.from_numpy(waveform))
                 self.ids[row] = selected
                 self.drawn[row] = False
