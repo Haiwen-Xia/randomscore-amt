@@ -1,5 +1,5 @@
 type: corruption
-statistics: ${oc.env:CORRUPTION_STATISTICS,artifacts/slakh_train_8.192s_marginals.json}
+statistics: ${oc.env:CORRUPTION_STATISTICS,artifacts/slakh_train_${online.render_seconds}s_marginals.json}
 p: uniform
 s: 1.0
 keep_dimensions: [program]

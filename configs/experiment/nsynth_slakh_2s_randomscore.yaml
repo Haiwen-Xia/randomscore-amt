@@ -5,6 +5,3 @@ defaults:
 
 run:
   name: nsynth_slakh_2s_randomscore
-online:
-  sampler:
-    statistics: ${oc.env:CORRUPTION_STATISTICS,artifacts/slakh_train_2.048s_marginals.json}

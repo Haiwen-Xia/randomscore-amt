@@ -19,7 +19,12 @@ def main():
     parser.add_argument("--root", required=True)
     parser.add_argument("--dataset", default="slakh")
     parser.add_argument("--split", default="train")
-    parser.add_argument("--duration", type=float, default=8.192)
+    parser.add_argument("--duration", type=float, default=2.048)
+    parser.add_argument(
+        "--clip-boundaries",
+        action="store_true",
+        help="Truncate notes to the window for legacy bounded-crop recipes.",
+    )
     parser.add_argument("--samples", type=int, default=10000)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output", required=True)
@@ -34,7 +39,7 @@ def main():
     entries = read_indexes(
         args.root, [{"name": args.dataset, "splits": [args.split]}]
     )
-    source = MidiSource(entries, [1.0])
+    source = MidiSource(entries, [1.0], preserve_boundaries=not args.clip_boundaries)
     rng = np.random.default_rng(args.seed)
     counts = {name: Counter() for name in ("pitch", "velocity", "duration", "onset")}
     programs = Counter()
@@ -82,7 +87,11 @@ def main():
                         "name": "symusic",
                         "version": version("symusic"),
                     },
-                    "clip_policy": "bounded MIDI windows",
+                    "clip_policy": (
+                        "bounded MIDI windows"
+                        if args.clip_boundaries
+                        else "full intervals of notes intersecting the window"
+                    ),
                     "time_bin_seconds": 0.001,
                 },
                 "sampling": {

@@ -128,10 +128,12 @@ creating a run. For distributed training, launch the same entry point with
 
 ### Add online-rendered audio
 
-The sampler starts from indexed training MIDI and can retain source notes or
-corrupt their attributes using the included
-`artifacts/slakh_train_8.192s_marginals.json`. The renderer supplies the timbre.
-Each 8.192-second rendering yields four 2.048-second training segments.
+The online sampler draws one 2.048-second window from indexed training MIDI
+per render. Notes already sounding at the start become ties. RandomScore
+uses `artifacts/slakh_train_2.048s_marginals.json` for corruption. Set
+`CORRUPTION_STATISTICS` to use custom statistics for the same window length.
+NSynth can reuse a recording within a window. Selection prefers the nearest
+pitch, then the closest velocity, with random selection among equal matches.
 
 For NSynth, download the **train JSON/WAV archive** from the
 [NSynth dataset page](https://magenta.tensorflow.org/datasets/nsynth), extract
@@ -159,14 +161,6 @@ RandomScore draws the corruption probability uniformly from [0, 1], uses
 strength 1, retains programs and resolves overlapping family/pitch labels.
 It uses `artifacts/slakh_train_2.048s_marginals.json` by default.
 
-These recipes enable `online.preserve_boundaries` so notes already sounding
-at the start of a clip become ties. They also enable
-`online.nsynth.reuse_recordings` so repeated notes can reuse the same
-recording within a crop. Selection still prefers the nearest pitch and
-then the closest velocity, with random selection among equal matches.
-The original `online=nsynth` recipe keeps its 8.192-second crop and
-per-crop recording exclusions.
-
 The mixed recipe uses offline datasets, NSynth, and Pianoteq. It supports the
 **free Pianoteq 9.1.2 version** used in the related paper; a paid license is not
 required by the renderer. Download Pianoteq from
@@ -184,11 +178,25 @@ export NSYNTH_ROOT=/path/to/nsynth-train
 python train.py experiment=0912_mixed run.name=my_mixed_run
 ```
 
+In `0912_mixed`, each batch starts with 16 offline and 16 online clips
+before stem mixing. Online clips use the training mixture's MIDI sampling
+weights. NSynth and Pianoteq each have a 50% selection probability and
+share the same RandomScore sampler settings as the online-only recipe.
+The shorter window increases Pianoteq process launches per training clip.
+
 The mixed recipe uses a 64 GiB NSynth waveform bank by default. On a machine
 with less shared memory, set `online.nsynth.bank.size_gib=<available_size>` and
 adjust the batch/cache settings as needed. Pianoteq and Organteq binaries are
 not distributed here. The free Pianoteq executable can restart between render
 attempts; only successfully rendered notes are used as targets.
+
+For an existing mixed run trained with four segments per render, append
+the following overrides when resuming to retain its original crop and
+recording-selection policy. The bundled statistics follow the render length.
+
+```bash
+online.render_seconds=8.192 online.preserve_boundaries=false online.nsynth.reuse_recordings=false
+```
 
 ## Inspect and evaluate
 

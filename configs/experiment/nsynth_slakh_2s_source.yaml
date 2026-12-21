@@ -9,11 +9,8 @@ run:
   name: nsynth_slakh_2s_source
 online:
   only: true
-  preserve_boundaries: true
-  render_seconds: 2.048
   producer_workers: 32
   nsynth:
-    reuse_recordings: true
     bank:
       notes_per_bucket: 0
       size_gib: 64

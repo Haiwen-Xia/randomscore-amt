@@ -5,8 +5,9 @@ defaults:
 
 # All routes share preloaded MIDI from data.train, with its sampling weights.
 only: false
-preserve_boundaries: false
-render_seconds: 8.192
+# Keep notes crossing the crop edges so the first segment gets its TIEs.
+preserve_boundaries: true
+render_seconds: 2.048
 segment_seconds: 2.048
 # Online producer DataLoader workers per rank. This does not affect cache.sample.
 producer_workers: 8

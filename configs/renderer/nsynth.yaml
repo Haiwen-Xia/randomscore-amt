@@ -4,7 +4,8 @@ note_target_peak: 0.2
 mix_target_peak: 0.95
 boundary_context_seconds: 2.048
 max_source_attempts: 8
-reuse_recordings: false
+# Repeated notes may share the closest pitch and velocity match.
+reuse_recordings: true
 prune: {}
 bank:
   notes_per_bucket: 8
